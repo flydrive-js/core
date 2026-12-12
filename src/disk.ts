@@ -38,6 +38,22 @@ export class Disk {
   constructor(public driver: DriverContract) {}
 
   /**
+   * Uploads an owned local stream through the public putStream method.
+   */
+  async #putStreamFromFs(source: string | URL, destination: string, options?: WriteOptions) {
+    const contents = createReadStream(source)
+    contents.once('error', () => {
+      // Key validation may reject before the driver installs its error listener.
+    })
+    try {
+      return await this.putStream(destination, contents, options)
+    } catch (error) {
+      contents.destroy()
+      throw error
+    }
+  }
+
+  /**
    * Creates a new instance of the DriveFile. It can be used
    * to lazily fetch file contents or convert it into a
    * snapshot for persistence
@@ -191,7 +207,7 @@ export class Disk {
    * Copies file from the local filesystem to the cloud provider.
    */
   copyFromFs(source: string | URL, destination: string, options?: WriteOptions) {
-    return this.putStream(destination, createReadStream(source), options)
+    return this.#putStreamFromFs(source, destination, options)
   }
 
   /**
@@ -215,7 +231,7 @@ export class Disk {
    * Moves file from the local filesystem to the cloud provider.
    */
   async moveFromFs(source: string | URL, destination: string, options?: WriteOptions) {
-    await this.putStream(destination, createReadStream(source), options)
+    await this.#putStreamFromFs(source, destination, options)
     await unlink(source)
   }
 
