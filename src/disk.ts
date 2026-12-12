@@ -190,8 +190,13 @@ export class Disk {
   /**
    * Copies file from the local filesystem to the cloud provider.
    */
-  copyFromFs(source: string | URL, destination: string, options?: WriteOptions) {
-    return this.putStream(destination, createReadStream(source), options)
+  async copyFromFs(source: string | URL, destination: string, options?: WriteOptions) {
+    destination = this.#normalizer.normalize(destination)
+    try {
+      return await this.driver.putStream(destination, createReadStream(source), options)
+    } catch (error) {
+      throw new errors.E_CANNOT_WRITE_FILE([destination], { cause: error })
+    }
   }
 
   /**
@@ -215,7 +220,7 @@ export class Disk {
    * Moves file from the local filesystem to the cloud provider.
    */
   async moveFromFs(source: string | URL, destination: string, options?: WriteOptions) {
-    await this.putStream(destination, createReadStream(source), options)
+    await this.copyFromFs(source, destination, options)
     await unlink(source)
   }
 

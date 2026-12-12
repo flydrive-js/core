@@ -11,6 +11,8 @@ import { join } from 'node:path'
 import getStream from 'get-stream'
 import { test } from '@japa/runner'
 import { createReadStream } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
 
 import { Disk } from '../../src/disk.js'
 import * as errors from '../../src/errors.js'
@@ -457,6 +459,90 @@ test.group('Disk | copy', () => {
       assert.match(error.cause.message, /ENOENT: no such file or directory/)
     }
   })
+})
+
+test.group('Disk | local filesystem', () => {
+  test('reject invalid destination without an unhandled stream error with {$self}')
+    .with(['copyFromFs', 'moveFromFs'])
+    .run(({ fs, assert }, method) => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--import=@poppinss/ts-exec',
+          '--input-type=module',
+          '--eval',
+          `
+        import assert from 'node:assert/strict'
+        import { Disk } from './src/disk.js'
+        import * as errors from './src/errors.js'
+        import { FSDriver } from './drivers/fs/driver.js'
+
+        const disk = new Disk(new FSDriver({ location: process.argv[1], visibility: 'public' }))
+        await assert.rejects(
+          disk[process.argv[2]](new URL('missing.txt', process.argv[1]), '#1'),
+          errors.E_UNALLOWED_CHARACTERS
+        )
+        `,
+          fs.baseUrl.href,
+          method,
+        ],
+        { cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8', timeout: 10000 }
+      )
+
+      assert.isUndefined(result.error)
+      assert.isNull(result.signal)
+      assert.equal(result.status, 0, result.stderr)
+    })
+
+  test('copy a local file from a {$self} source')
+    .with(['string', 'URL'])
+    .run(async ({ fs, assert }, sourceType) => {
+      const contents = 'Hello world'
+      await fs.create('hello_tmp.txt', contents)
+      const source = new URL('hello_tmp.txt', fs.baseUrl)
+      const fdfs = new FSDriver({ location: fs.baseUrl, visibility: 'public' })
+      const disk = new Disk(fdfs)
+      const options = { contentType: 'text/plain' }
+      const putStream = fdfs.putStream.bind(fdfs)
+      fdfs.putStream = (key, stream, writeOptions) => {
+        assert.strictEqual(writeOptions, options)
+        assert.equal(key, 'hello.txt')
+        return putStream(key, stream, writeOptions)
+      }
+
+      await disk.copyFromFs(
+        sourceType === 'URL' ? source : fileURLToPath(source),
+        './hello.txt',
+        options
+      )
+      assert.equal(await disk.get('hello.txt'), contents)
+      await assert.fileExists('hello_tmp.txt')
+    })
+
+  test('move a local file after copying it', async ({ fs, assert }) => {
+    const contents = 'Hello world'
+    await fs.create('hello_tmp.txt', contents)
+    const disk = new Disk(new FSDriver({ location: fs.baseUrl, visibility: 'public' }))
+
+    await disk.moveFromFs(new URL('hello_tmp.txt', fs.baseUrl), 'hello.txt')
+    assert.equal(await disk.get('hello.txt'), contents)
+    await assert.fileNotExists('hello_tmp.txt')
+  })
+
+  test('wrap missing source errors with {$self}')
+    .with(['copyFromFs', 'moveFromFs'] as const)
+    .run(async ({ fs, assert }, method) => {
+      assert.plan(3)
+      const disk = new Disk(new FSDriver({ location: fs.baseUrl, visibility: 'public' }))
+
+      try {
+        await disk[method](new URL('missing.txt', fs.baseUrl), 'hello.txt')
+      } catch (error: any) {
+        assert.instanceOf(error, errors.E_CANNOT_WRITE_FILE)
+        assert.equal(error.message, 'Cannot write file at location "hello.txt"')
+        assert.equal(error.cause.code, 'ENOENT')
+      }
+    })
 })
 
 test.group('Disk | move', () => {
