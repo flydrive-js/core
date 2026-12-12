@@ -13,10 +13,12 @@ import { test } from '@japa/runner'
 import { createReadStream } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { Readable } from 'node:stream'
 
 import { Disk } from '../../src/disk.js'
 import * as errors from '../../src/errors.js'
 import { FSDriver } from '../../drivers/fs/driver.js'
+import type { WriteOptions } from '../../src/types.js'
 
 test.group('Disk | get', () => {
   test('get file contents using the underlying driver', async ({ fs, assert }) => {
@@ -462,6 +464,65 @@ test.group('Disk | copy', () => {
 })
 
 test.group('Disk | local filesystem', () => {
+  test('preserve putStream overrides with {$self}')
+    .with(['copyFromFs', 'moveFromFs'] as const)
+    .run(async ({ fs, assert }, method) => {
+      const options = { contentType: 'text/plain' }
+      class TransformedDisk extends Disk {
+        async putStream(key: string, contents: Readable, writeOptions?: WriteOptions) {
+          assert.equal(key, '..name..')
+          assert.strictEqual(writeOptions, options)
+          const text = await getStream(contents)
+          return super.putStream(key, Readable.from([text.toUpperCase()]), writeOptions)
+        }
+      }
+
+      await fs.create('source.txt', 'lowercase content')
+      const driver = new FSDriver({ location: fs.baseUrl, visibility: 'public' })
+      const putStream = driver.putStream.bind(driver)
+      driver.putStream = (key, contents, writeOptions) => {
+        assert.equal(key, '.name.')
+        assert.strictEqual(writeOptions, options)
+        return putStream(key, contents, writeOptions)
+      }
+      const disk = new TransformedDisk(driver)
+
+      await disk[method](new URL('source.txt', fs.baseUrl), '..name..', options)
+      await assert.fileEquals('.name.', 'LOWERCASE CONTENT')
+      if (method === 'copyFromFs') {
+        await assert.fileExists('source.txt')
+      } else {
+        await assert.fileNotExists('source.txt')
+      }
+    })
+
+  test('close the source stream after key rejection with {$self}')
+    .with(['copyFromFs', 'moveFromFs'] as const)
+    .run(async ({ fs, assert }, method) => {
+      await fs.create('source.txt', 'retained source')
+      const disk = new Disk(new FSDriver({ location: fs.baseUrl, visibility: 'public' }))
+      const putStream = disk.putStream.bind(disk)
+      let sourceStream: Readable
+      let closed: Promise<void>
+      disk.putStream = (key, contents, options) => {
+        sourceStream = contents
+        closed = new Promise((resolve) => contents.once('close', resolve))
+        return putStream(key, contents, options)
+      }
+
+      for (const [key, ErrorClass] of [
+        ['#1', errors.E_UNALLOWED_CHARACTERS],
+        ['../outside', errors.E_PATH_TRAVERSAL_DETECTED],
+        ['/', errors.E_INVALID_KEY],
+      ] as const) {
+        await assert.rejects(() => disk[method](new URL('source.txt', fs.baseUrl), key), ErrorClass)
+        assert.isTrue(sourceStream!.destroyed)
+        await closed!
+        assert.isTrue(sourceStream!.closed)
+        await assert.fileEquals('source.txt', 'retained source')
+      }
+    })
+
   test('reject invalid destination without an unhandled stream error with {$self}')
     .with(['copyFromFs', 'moveFromFs'])
     .run(({ fs, assert }, method) => {
